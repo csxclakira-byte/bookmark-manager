@@ -302,6 +302,67 @@ class BookmarkService:
         self.conn.commit()
         return self.get(bookmark_id)
 
+    def refetch_all_failed(
+        self,
+        max_workers: int = 8,
+        timeout: float = fetcher.DEFAULT_TIMEOUT,
+        on_progress: Callable[[int, int], None] | None = None,
+    ) -> tuple[int, int]:
+        """批量重试所有 fetch_status='failed' 的书签。
+
+        与 bulk_import 同构：线程池并发抓取（不碰数据库连接），
+        收齐结果后单事务更新。返回 (重试总数, 成功数)。
+        """
+        rows = self.conn.execute(
+            "SELECT id, url, title FROM bookmarks WHERE fetch_status = 'failed'"
+        ).fetchall()
+        if not rows:
+            return 0, 0
+        targets = [(r["id"], r["url"], r["title"]) for r in rows]
+
+        fetched: dict[int, fetcher.FetchResult] = {}
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            futures = {
+                pool.submit(fetcher.fetch, url, timeout): bm_id
+                for bm_id, url, _ in targets
+            }
+            done = 0
+            for fut in as_completed(futures):
+                bm_id = futures[fut]
+                try:
+                    fetched[bm_id] = fut.result()
+                except Exception as exc:
+                    fetched[bm_id] = fetcher.FetchResult(ok=False, error=str(exc))
+                done += 1
+                if on_progress:
+                    on_progress(done, len(targets))
+
+        ok_count = 0
+        try:
+            for bm_id, _, old_title in targets:
+                result = fetched[bm_id]
+                if result.ok:
+                    self.conn.execute(
+                        """
+                        UPDATE bookmarks
+                        SET title = ?, description = ?, content = ?,
+                            fetch_status = 'ok', updated_at = datetime('now')
+                        WHERE id = ?
+                        """,
+                        (result.title or old_title, result.description, result.content, bm_id),
+                    )
+                    ok_count += 1
+                else:
+                    self.conn.execute(
+                        "UPDATE bookmarks SET updated_at = datetime('now') WHERE id = ?",
+                        (bm_id,),
+                    )
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+        return len(targets), ok_count
+
     def delete(self, bookmark_id: int) -> bool:
         cur = self.conn.execute("DELETE FROM bookmarks WHERE id = ?", (bookmark_id,))
         self.conn.commit()

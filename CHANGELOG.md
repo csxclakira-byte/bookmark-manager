@@ -8,6 +8,7 @@
 
 - **多级标签拆分**（R1）：导入浏览器书签时，嵌套文件夹路径拆分为多个独立标签——「Python/异步」下的书签同时获得 `python` 和 `异步` 标签；`bm import --flat-tags` 可保留 v1.0 行为（只取最内层文件夹）
 - **`bm tag split`**：拆分 v1.0 遗留的 `a/b` 形式组合标签为独立标签（如 `bm tag split "python/异步"`），用于存量数据迁移
+- **`bm refetch --all-failed`**：批量重试所有抓取失败的书签（R6），线程池并发 + 单事务更新，`--workers` / `--timeout` 可调，进度实时显示
 
 ### 修复
 

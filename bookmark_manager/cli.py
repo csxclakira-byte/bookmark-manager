@@ -199,11 +199,35 @@ def delete(
 
 
 @app.command()
-def refetch(bookmark_id: int = typer.Argument(...), db: Optional[str] = DbOption):
+def refetch(
+    bookmark_id: Optional[int] = typer.Argument(None, help="书签 ID；与 --all-failed 二选一"),
+    all_failed: bool = typer.Option(False, "--all-failed", help="批量重试所有抓取失败的书签"),
+    workers: int = typer.Option(8, "--workers", help="批量模式的并发线程数"),
+    timeout: float = typer.Option(10.0, "--timeout", help="单个 URL 抓取超时秒数"),
+    db: Optional[str] = DbOption,
+):
     """重新抓取书签元数据（失败重试）。"""
     _, bm_svc, _, _, _ = _services(db)
+
+    if all_failed:
+        with console.status("批量重试中...", spinner="dots") as status:
+            def _progress(done: int, total: int) -> None:
+                status.update(f"重试中… {done}/{total}")
+
+            total, ok = bm_svc.refetch_all_failed(
+                max_workers=workers, timeout=timeout, on_progress=_progress
+            )
+        if total == 0:
+            console.print("[green]没有抓取失败的书签[/]")
+        else:
+            console.print(f"[green]✓ 重试 {total} 条：成功 {ok} 条，仍失败 {total - ok} 条[/]")
+        return
+
+    if bookmark_id is None:
+        console.print("[red]请指定书签 ID，或使用 --all-failed 批量重试[/]")
+        raise typer.Exit(code=1)
     with console.status("重新抓取中...", spinner="dots"):
-        bm = bm_svc.refetch(bookmark_id)
+        bm = bm_svc.refetch(bookmark_id, timeout=timeout)
     if bm is None:
         console.print(f"[red]书签 #{bookmark_id} 不存在[/]")
         raise typer.Exit(code=1)
