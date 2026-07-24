@@ -2,7 +2,7 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]（v1.1 开发中）
+## [1.1.0] - 2026-07-24
 
 ### 新增
 
