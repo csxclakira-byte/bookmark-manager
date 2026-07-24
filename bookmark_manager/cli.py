@@ -15,7 +15,7 @@ from rich.table import Table
 
 from .config import resolve_db_path
 from .db import connect
-from .services import BookmarkService, ExportService, SearchService, TagService
+from .services import BookmarkService, ExportService, SearchService, TagService, backup_service
 
 app = typer.Typer(help="命令行书签管理器：抓取元数据、标签分类、全文搜索、Markdown 导出")
 tag_app = typer.Typer(help="标签管理")
@@ -324,6 +324,12 @@ def import_cmd(
     db: Optional[str] = DbOption,
 ):
     """从浏览器书签 HTML 文件批量导入（自动去重）。"""
+    # 大批量导入前自动备份一次（防误操作，仅当库已有数据时）
+    db_path = resolve_db_path(db)
+    if db_path.exists() and db_path.stat().st_size > 0:
+        backup_path = backup_service.backup(db_path)
+        console.print(f"[dim]已自动备份当前库 → {backup_path}[/]")
+
     _, bm_svc, _, _, export_svc = _services(db)
     entries = export_svc.parse_browser_html(file, split_nested=not flat_tags)
     if not entries:
@@ -357,6 +363,51 @@ def import_cmd(
         f"[green]✓ 导入完成：新增 {added} 条，去重跳过 {skipped} 条，"
         f"抓取成功 {fetched_ok} 条（失败 {added - fetched_ok} 条可 bm refetch 重试）[/]"
     )
+
+
+# ---------------- backup / restore ----------------
+
+@app.command()
+def backup(
+    dir: Optional[Path] = typer.Argument(None, help="备份目录（默认 <db目录>/backups/）"),
+    list_backups: bool = typer.Option(False, "--list", help="列出现有备份"),
+    db: Optional[str] = DbOption,
+):
+    """备份数据库（gzip 压缩，保留最近 10 份）。"""
+    db_path = resolve_db_path(db)
+    if list_backups:
+        files = backup_service.list_backups(db_path, backup_dir=dir)
+        if not files:
+            console.print("[yellow]还没有备份[/]")
+            return
+        for f in files:
+            console.print(f"{f.name}  [dim]{f.stat().st_size / 1024:.1f} KB[/]")
+        return
+    try:
+        dest = backup_service.backup(db_path, backup_dir=dir)
+    except FileNotFoundError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(code=1)
+    console.print(f"[green]✓ 备份完成[/] → {dest}（{dest.stat().st_size / 1024:.1f} KB）")
+
+
+@app.command()
+def restore(
+    file: Path = typer.Argument(..., help="备份文件（.db.gz）"),
+    yes: bool = typer.Option(False, "-y", "--yes", help="跳过确认"),
+    db: Optional[str] = DbOption,
+):
+    """从备份恢复数据库（恢复前自动备份当前库）。"""
+    db_path = resolve_db_path(db)
+    if not file.exists():
+        console.print(f"[red]备份文件不存在：{file}[/]")
+        raise typer.Exit(code=1)
+    if not yes:
+        typer.confirm(f"确认用 {file.name} 覆盖当前数据库？", abort=True)
+    safety = backup_service.restore(file, db_path)
+    console.print(f"[green]✓ 已恢复[/] → {db_path}")
+    if safety:
+        console.print(f"[dim]恢复前的旧库已自动备份 → {safety}[/]")
 
 
 # ---------------- 工具 ----------------

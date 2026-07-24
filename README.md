@@ -28,6 +28,9 @@ bm export -t python python-bookmarks.md
 bm import chrome-bookmarks.html                    # 并发抓取元数据导入
 bm import chrome-bookmarks.html --no-fetch         # 仅导入 URL（秒级完成）
 bm import chrome-bookmarks.html --workers 16 --timeout 5   # 调节并发与超时
+bm backup                                          # 备份数据库（保留最近 10 份）
+bm backup --list                                   # 查看备份列表
+bm restore backups/xxx.db.gz                       # 从备份恢复（自动备份当前库）
 bm delete 1           # 需确认，-y 跳过
 bm open 1             # 浏览器打开
 ```
