@@ -9,6 +9,7 @@ from urllib.parse import urlparse, urlunparse
 
 from .. import fetcher
 from ..models import Bookmark
+from ..timefilter import build_time_clause
 from .tag_service import TagService
 
 
@@ -57,23 +58,25 @@ class BookmarkService:
         tag: str | None = None,
         sort: str = "time",
         limit: int = 50,
+        since: str | None = None,
+        before: str | None = None,
     ) -> list[Bookmark]:
         order = "b.created_at DESC" if sort == "time" else "b.title COLLATE NOCASE"
+        time_clause, time_params = build_time_clause(since, before)
+        conditions = [time_clause] if time_clause else []
+        join = ""
         if tag:
-            rows = self.conn.execute(
-                f"""
-                SELECT b.* FROM bookmarks b
+            join = """
                 JOIN bookmark_tags bt ON bt.bookmark_id = b.id
                 JOIN tags t ON t.id = bt.tag_id
-                WHERE t.name = ?
-                ORDER BY {order} LIMIT ?
-                """,
-                (tag.strip().lower(), limit),
-            ).fetchall()
-        else:
-            rows = self.conn.execute(
-                f"SELECT b.* FROM bookmarks b ORDER BY {order} LIMIT ?", (limit,)
-            ).fetchall()
+            """
+            conditions.append("t.name = ?")
+        where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        params: list = ([tag.strip().lower()] if tag else []) + time_params
+        rows = self.conn.execute(
+            f"SELECT b.* FROM bookmarks b{join} {where} ORDER BY {order} LIMIT ?",
+            (*params, limit),
+        ).fetchall()
         return [Bookmark.from_row(r, self.tags.tags_of(r["id"])) for r in rows]
 
     # ---- 写入 ----

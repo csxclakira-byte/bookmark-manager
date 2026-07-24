@@ -341,3 +341,83 @@ def test_refetch_all_failed(services, monkeypatch):
     bm_svc.conn.execute("UPDATE bookmarks SET fetch_status = 'ok'")
     bm_svc.conn.commit()
     assert bm_svc.refetch_all_failed() == (0, 0)
+
+
+# ---- 时间筛选（v1.1 R3） ----
+
+def _set_created_at(bm_svc, bookmark_id, value):
+    bm_svc.conn.execute(
+        "UPDATE bookmarks SET created_at = ? WHERE id = ?", (value, bookmark_id)
+    )
+    bm_svc.conn.commit()
+
+
+def test_list_time_filter(services):
+    bm_svc, *_ = services
+    old, _ = bm_svc.add("https://example.com/old", fetch_metadata=False)
+    new, _ = bm_svc.add("https://example.com/new", fetch_metadata=False)
+    _set_created_at(bm_svc, old.id, "2026-06-01 00:00:00")  # UTC 存储
+
+    results = bm_svc.list(since="2026-07-01")
+    assert [b.id for b in results] == [new.id]
+
+    results = bm_svc.list(before="2026-07-01")
+    assert [b.id for b in results] == [old.id]
+
+    assert len(bm_svc.list()) == 2  # 不传时全量
+
+
+def test_search_time_filter(services):
+    bm_svc, _, search_svc, _ = services
+    bm, _ = bm_svc.add("https://example.com/a", fetch_metadata=False)
+    bm_svc.update(bm.id, title="异步编程入门")
+    _set_created_at(bm_svc, bm.id, "2026-06-01 00:00:00")
+
+    assert search_svc.search("异步编程", since="2026-07-01") == []
+    assert len(search_svc.search("异步编程", before="2026-07-01")) == 1
+
+
+def test_export_time_filter(services, tmp_path):
+    bm_svc, _, _, export_svc = services
+    old, _ = bm_svc.add("https://example.com/old", fetch_metadata=False)
+    bm_svc.update(old.id, title="老书签")
+    _set_created_at(bm_svc, old.id, "2026-06-01 00:00:00")
+    new, _ = bm_svc.add("https://example.com/new", fetch_metadata=False)
+    bm_svc.update(new.id, title="新书签")
+
+    md = export_svc.to_markdown(since="2026-07-01")
+    assert "新书签" in md
+    assert "老书签" not in md
+
+
+def test_invalid_time_format(services):
+    bm_svc, *_ = services
+    import pytest as _pytest
+    with _pytest.raises(ValueError):
+        bm_svc.list(since="不是一个日期")
+
+
+# ---- 统计（v1.1 R4） ----
+
+def test_stats(services):
+    from bookmark_manager.services import StatsService
+    bm_svc, tag_svc, *_ = services
+    conn = bm_svc.conn
+    stats = StatsService(conn)
+
+    b1, _ = bm_svc.add("https://example.com/a", tags=["python"], fetch_metadata=False)
+    bm_svc.add("https://example.com/b", tags=["python", "web"], fetch_metadata=False)
+    conn.execute("UPDATE bookmarks SET fetch_status = 'ok' WHERE id = ?", (b1.id,))
+    conn.commit()
+
+    overview = stats.overview()
+    assert overview["total"] == 2
+    assert overview["status"] == {"ok": 1, "pending": 1}
+
+    top = stats.top_tags()
+    assert top[0] == ("python", 2)
+    assert ("web", 1) in top
+
+    daily = stats.recent_daily(30)
+    assert len(daily) == 30
+    assert sum(c for _, c in daily) == 2  # 今天新增 2 条

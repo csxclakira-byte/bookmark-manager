@@ -9,6 +9,7 @@ from pathlib import Path
 from bs4 import BeautifulSoup
 
 from ..models import Bookmark
+from ..timefilter import build_time_clause
 from .tag_service import TagService
 
 
@@ -17,26 +18,39 @@ class ExportService:
         self.conn = conn
         self.tags = TagService(conn)
 
-    def _all_bookmarks(self, tag: str | None = None) -> list[Bookmark]:
+    def _all_bookmarks(
+        self,
+        tag: str | None = None,
+        since: str | None = None,
+        before: str | None = None,
+    ) -> list[Bookmark]:
+        time_clause, time_params = build_time_clause(since, before)
+        conditions = [time_clause] if time_clause else []
+        join = ""
+        params: list = []
         if tag:
-            rows = self.conn.execute(
-                """
-                SELECT b.* FROM bookmarks b
+            join = """
                 JOIN bookmark_tags bt ON bt.bookmark_id = b.id
                 JOIN tags t ON t.id = bt.tag_id
-                WHERE t.name = ? ORDER BY t.name, b.created_at DESC
-                """,
-                (tag.strip().lower(),),
-            ).fetchall()
-        else:
-            rows = self.conn.execute(
-                "SELECT * FROM bookmarks ORDER BY created_at DESC"
-            ).fetchall()
+            """
+            conditions.append("t.name = ?")
+            params.append(tag.strip().lower())
+        params.extend(time_params)
+        where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        rows = self.conn.execute(
+            f"SELECT b.* FROM bookmarks b{join} {where} ORDER BY b.created_at DESC",
+            params,
+        ).fetchall()
         return [Bookmark.from_row(r, self.tags.tags_of(r["id"])) for r in rows]
 
-    def to_markdown(self, tag: str | None = None) -> str:
+    def to_markdown(
+        self,
+        tag: str | None = None,
+        since: str | None = None,
+        before: str | None = None,
+    ) -> str:
         """生成 Markdown 文本：按标签分组，无标签归入「未分类」。"""
-        bookmarks = self._all_bookmarks(tag)
+        bookmarks = self._all_bookmarks(tag, since=since, before=before)
         groups: dict[str, list[Bookmark]] = {}
         for bm in bookmarks:
             if bm.tags:
@@ -71,11 +85,17 @@ class ExportService:
                 lines.append("")
         return "\n".join(lines)
 
-    def export_file(self, path: str | Path, tag: str | None = None) -> int:
+    def export_file(
+        self,
+        path: str | Path,
+        tag: str | None = None,
+        since: str | None = None,
+        before: str | None = None,
+    ) -> int:
         """写入 Markdown 文件，返回导出条数。"""
-        md = self.to_markdown(tag=tag)
+        md = self.to_markdown(tag=tag, since=since, before=before)
         Path(path).write_text(md, encoding="utf-8")
-        return len(self._all_bookmarks(tag))
+        return len(self._all_bookmarks(tag, since=since, before=before))
 
     @staticmethod
     def parse_browser_html(

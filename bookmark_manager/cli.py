@@ -15,7 +15,14 @@ from rich.table import Table
 
 from .config import resolve_db_path
 from .db import connect
-from .services import BookmarkService, ExportService, SearchService, TagService, backup_service
+from .services import (
+    BookmarkService,
+    ExportService,
+    SearchService,
+    StatsService,
+    TagService,
+    backup_service,
+)
 
 app = typer.Typer(help="命令行书签管理器：抓取元数据、标签分类、全文搜索、Markdown 导出")
 tag_app = typer.Typer(help="标签管理")
@@ -111,11 +118,18 @@ def list_cmd(
     tag: Optional[str] = typer.Option(None, "-t", "--tag", help="按标签筛选"),
     sort: str = typer.Option("time", "--sort", help="排序：time | title"),
     limit: int = typer.Option(50, "--limit", help="最多显示条数"),
+    since: Optional[str] = typer.Option(None, "--since", help="起始日期，如 2026-07-01"),
+    before: Optional[str] = typer.Option(None, "--before", help="截止日期，如 2026-07-24"),
     db: Optional[str] = DbOption,
 ):
     """列出书签。"""
     _, bm_svc, _, _, _ = _services(db)
-    _render_table(bm_svc.list(tag=tag, sort=sort, limit=limit))
+    try:
+        bms = bm_svc.list(tag=tag, sort=sort, limit=limit, since=since, before=before)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(code=1)
+    _render_table(bms)
 
 
 @app.command()
@@ -123,11 +137,17 @@ def search(
     keyword: str = typer.Argument(..., help="搜索关键词"),
     tag: Optional[str] = typer.Option(None, "-t", "--tag", help="限定标签"),
     limit: int = typer.Option(20, "--limit"),
+    since: Optional[str] = typer.Option(None, "--since", help="起始日期，如 2026-07-01"),
+    before: Optional[str] = typer.Option(None, "--before", help="截止日期，如 2026-07-24"),
     db: Optional[str] = DbOption,
 ):
     """全文搜索标题、描述、正文内容。"""
     _, _, _, search_svc, _ = _services(db)
-    results = search_svc.search(keyword, tag=tag, limit=limit)
+    try:
+        results = search_svc.search(keyword, tag=tag, limit=limit, since=since, before=before)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(code=1)
     if not results:
         console.print("[yellow]没有匹配的书签[/]")
         return
@@ -303,12 +323,59 @@ def tag_split(
 def export(
     file: Path = typer.Argument(Path("bookmarks.md"), help="输出的 Markdown 文件"),
     tag: Optional[str] = typer.Option(None, "-t", "--tag", help="只导出指定标签"),
+    since: Optional[str] = typer.Option(None, "--since", help="起始日期，如 2026-07-01"),
+    before: Optional[str] = typer.Option(None, "--before", help="截止日期，如 2026-07-24"),
     db: Optional[str] = DbOption,
 ):
     """导出书签为 Markdown（按标签分组）。"""
     _, _, _, _, export_svc = _services(db)
-    count = export_svc.export_file(file, tag=tag)
+    try:
+        count = export_svc.export_file(file, tag=tag, since=since, before=before)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(code=1)
     console.print(f"[green]✓ 已导出 {count} 条书签[/] → {file}")
+
+
+# ---------------- stats ----------------
+
+@app.command()
+def stats(db: Optional[str] = DbOption):
+    """统计面板：总数、抓取状态、Top 标签、近 30 天新增趋势。"""
+    conn = connect(resolve_db_path(db))
+    stats_svc = StatsService(conn)
+
+    overview = stats_svc.overview()
+    status = overview["status"]
+    console.print(f"\n[bold]书签总数：{overview['total']}[/]")
+    console.print(
+        f"  抓取成功 [green]{status.get('ok', 0)}[/] · "
+        f"失败 [red]{status.get('failed', 0)}[/] · "
+        f"未抓取 [yellow]{status.get('pending', 0)}[/]"
+    )
+
+    top = stats_svc.top_tags(10)
+    if top:
+        table = Table(title="Top 标签")
+        table.add_column("标签", style="green")
+        table.add_column("书签数", justify="right")
+        max_cnt = top[0][1]
+        for name, cnt in top:
+            bar = "█" * max(1, round(cnt / max_cnt * 20))
+            table.add_row(f"{name}  {bar}", str(cnt))
+        console.print(table)
+
+    daily = stats_svc.recent_daily(30)
+    new_total = sum(c for _, c in daily)
+    if new_total:
+        console.print(f"[bold]近 30 天新增：{new_total} 条[/]（按 UTC 日期）")
+        max_cnt = max(c for _, c in daily)
+        for d, c in daily:
+            if c == 0:
+                continue
+            bar = "█" * max(1, round(c / max_cnt * 30))
+            console.print(f"  {d}  {bar} {c}")
+    conn.close()
 
 
 @app.command("import")
