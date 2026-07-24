@@ -238,3 +238,67 @@ def test_bulk_import_skips_existing_in_db(services, monkeypatch):
         [{"url": "https://a.com/1"}, {"url": "https://a.com/2"}]
     )
     assert (added, skipped, fetched_ok) == (1, 1, 1)
+
+
+# ---- 多级标签（v1.1 R1） ----
+
+NESTED_HTML = """<!DOCTYPE NETSCAPE-Bookmark-file-1>
+<DL><p>
+  <DT><H3>Python</H3>
+  <DL><p>
+    <DT><A HREF="https://example.com/top">顶层书签</A>
+    <DT><H3>异步</H3>
+    <DL><p>
+      <DT><A HREF="https://example.com/asyncio">asyncio 文档</A>
+      <DT><A HREF="https://example.com/trio">Trio 文档</A>
+    </DL><p>
+  </DL><p>
+  <DT><A HREF="https://example.com/root">根级书签</A>
+</DL><p>
+"""
+
+
+def test_parse_nested_folders_split_tags(services, tmp_path):
+    _, _, _, export_svc = services
+    html = tmp_path / "nested.html"
+    html.write_text(NESTED_HTML, encoding="utf-8")
+
+    entries = export_svc.parse_browser_html(html)
+    by_url = {url: tags for url, _, tags in entries}
+
+    assert by_url["https://example.com/asyncio"] == ["python", "异步"]
+    assert by_url["https://example.com/trio"] == ["python", "异步"]
+    assert by_url["https://example.com/top"] == ["python"]
+    assert by_url["https://example.com/root"] == []
+
+
+def test_parse_nested_folders_flat_mode(services, tmp_path):
+    _, _, _, export_svc = services
+    html = tmp_path / "nested.html"
+    html.write_text(NESTED_HTML, encoding="utf-8")
+
+    entries = export_svc.parse_browser_html(html, split_nested=False)
+    by_url = {url: tags for url, _, tags in entries}
+
+    assert by_url["https://example.com/asyncio"] == ["异步"]
+    assert by_url["https://example.com/top"] == ["python"]
+
+
+def test_tag_split(services):
+    bm_svc, tag_svc, *_ = services
+    bm1, _ = bm_svc.add("https://example.com/a", tags=["python/异步"], fetch_metadata=False)
+    bm2, _ = bm_svc.add("https://example.com/b", tags=["python/异步", "其他"], fetch_metadata=False)
+
+    result = tag_svc.split_tag("python/异步")
+    assert result is not None
+    count, parts = result
+    assert count == 2
+    assert parts == ["python", "异步"]
+
+    assert bm_svc.get(bm1.id).tags == ["python", "异步"]
+    assert bm_svc.get(bm2.id).tags == ["python", "其他", "异步"]
+
+    # 组合标签已删除；幂等性：再拆一次返回 None
+    assert tag_svc.split_tag("python/异步") is None
+    # 不含 / 的标签不可拆
+    assert tag_svc.split_tag("python") is None

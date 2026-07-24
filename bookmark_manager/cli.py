@@ -258,6 +258,21 @@ def tag_rename(
         raise typer.Exit(code=1)
 
 
+@tag_app.command("split")
+def tag_split(
+    name: str = typer.Argument(..., help="含 / 的组合标签名，如 \"python/异步\""),
+    db: Optional[str] = DbOption,
+):
+    """把含 / 的组合标签拆分为多个独立标签（v1.0 导入数据的迁移工具）。"""
+    _, _, tag_svc, _, _ = _services(db)
+    result = tag_svc.split_tag(name)
+    if result is None:
+        console.print(f"[red]标签 {name} 不存在，或不包含 '/'[/]")
+        raise typer.Exit(code=1)
+    count, parts = result
+    console.print(f"[green]✓ {name} → {', '.join(parts)}（影响 {count} 条书签）[/]")
+
+
 # ---------------- export / import ----------------
 
 @app.command()
@@ -276,13 +291,17 @@ def export(
 def import_cmd(
     file: Path = typer.Argument(..., help="浏览器导出的书签 HTML 文件"),
     no_fetch: bool = typer.Option(False, "--no-fetch", help="跳过抓取，仅导入 URL"),
+    flat_tags: bool = typer.Option(
+        False, "--flat-tags",
+        help="嵌套文件夹只取最内层作标签（v1.0 行为）；默认拆分为多级标签",
+    ),
     workers: int = typer.Option(8, "--workers", help="抓取并发线程数"),
     timeout: float = typer.Option(10.0, "--timeout", help="单个 URL 抓取超时秒数"),
     db: Optional[str] = DbOption,
 ):
     """从浏览器书签 HTML 文件批量导入（自动去重）。"""
     _, bm_svc, _, _, export_svc = _services(db)
-    entries = export_svc.parse_browser_html(file)
+    entries = export_svc.parse_browser_html(file, split_nested=not flat_tags)
     if not entries:
         console.print("[yellow]文件中没有找到书签[/]")
         raise typer.Exit(code=1)

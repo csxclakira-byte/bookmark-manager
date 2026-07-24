@@ -78,21 +78,54 @@ class ExportService:
         return len(self._all_bookmarks(tag))
 
     @staticmethod
-    def parse_browser_html(path: str | Path) -> list[tuple[str, str, list[str]]]:
+    def parse_browser_html(
+        path: str | Path,
+        split_nested: bool = True,
+    ) -> list[tuple[str, str, list[str]]]:
         """解析 Netscape 格式浏览器书签 HTML。
 
-        返回 [(url, title, tags)]；浏览器文件夹名作为标签。
+        返回 [(url, title, tags)]。
+        - split_nested=True（默认）：嵌套文件夹的完整路径拆成多个标签，
+          如「Python/异步」下的书签获得 ["python", "异步"]
+        - split_nested=False：v1.0 行为，只取最内层文件夹名作单个标签
         """
         soup = BeautifulSoup(Path(path).read_text(encoding="utf-8", errors="ignore"), "html.parser")
         results: list[tuple[str, str, list[str]]] = []
         seen: set[str] = set()
-        # 对每个 <a>，文档顺序上最近的 <h3> 即所属文件夹（兼容多层嵌套）
-        for a in soup.find_all("a", href=True):
+        root = soup.find("dl")
+        if root is None:
+            return results
+        for path_tags, a in ExportService._walk_dl(root, []):
             url = a["href"].strip()
             if not url or url in seen:
                 continue
             seen.add(url)
-            folder = a.find_previous("h3")
-            folder_tags = [folder.get_text(strip=True).lower()] if folder else []
-            results.append((url, a.get_text(strip=True), folder_tags))
+            tags = path_tags if split_nested else path_tags[-1:]
+            results.append((url, a.get_text(strip=True), tags))
         return results
+
+    @staticmethod
+    def _walk_dl(dl, path: list[str]):
+        """递归遍历书签树，产出 (文件夹路径, <a> 节点)。
+
+        Netscape 格式中 <DT><H3>文件夹</H3> 后面紧跟一个 <DL> 装子项；
+        html.parser 不会自动闭合 <p>，DT 常被包在 <p> 里，
+        所以按「最近的 DL 祖先是否就是当前层」判断层级归属。
+        """
+        for dt in dl.find_all("dt"):
+            # 只处理直接属于当前层的 DT；更深层级的交给递归
+            if dt.find_parent("dl") is not dl:
+                continue
+            # 注意：Netscape 格式不写 </DT>，DT 会嵌套包含后续内容，
+            # 必须 recursive=False 只查直接子节点，否则会把链接 DT 误判为文件夹
+            h3 = dt.find("h3", recursive=False)
+            a = dt.find("a", href=True, recursive=False)
+            if h3 is not None:
+                # 文档顺序上紧随其后的第一个 DL 即该文件夹的内容
+                sub_dl = dt.find_next("dl")
+                if sub_dl is not None:
+                    yield from ExportService._walk_dl(
+                        sub_dl, path + [h3.get_text(strip=True).lower()]
+                    )
+            elif a is not None:
+                yield path, a
