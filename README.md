@@ -18,6 +18,8 @@ pip install -e .
 bm add https://example.com/article -t "python,async" -n "好文"
 bm list
 bm list -t python --sort title
+bm list --since 2026-07-01          # 按添加时间筛选（search/export 同样支持）
+bm stats                            # 统计面板：总数、Top 标签、30 天趋势
 bm search "异步编程"
 bm show 1
 bm edit 1 -t "python,tutorial"
