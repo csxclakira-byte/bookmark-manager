@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bookmark-manager"
+version = "1.0.0"
+description = "命令行书签管理器：自动抓取元数据、标签分类、全文搜索、Markdown 导出"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "typer>=0.9",
+    "rich>=13",
+    "httpx>=0.25",
+    "beautifulsoup4>=4.12",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.scripts]
+bm = "bookmark_manager.cli:app"
+
+[tool.setuptools.packages.find]
+include = ["bookmark_manager*"]

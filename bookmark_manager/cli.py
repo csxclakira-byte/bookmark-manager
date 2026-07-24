@@ -1,0 +1,330 @@
+"""CLI 层：Typer 命令定义、参数转换、Rich 输出。
+
+业务逻辑全部委托给服务层，这里只做参数解析与展示。
+"""
+
+from __future__ import annotations
+
+import webbrowser
+from pathlib import Path
+from typing import Optional
+
+import typer
+from rich.console import Console
+from rich.table import Table
+
+from .config import resolve_db_path
+from .db import connect
+from .services import BookmarkService, ExportService, SearchService, TagService
+
+app = typer.Typer(help="命令行书签管理器：抓取元数据、标签分类、全文搜索、Markdown 导出")
+tag_app = typer.Typer(help="标签管理")
+app.add_typer(tag_app, name="tag")
+console = Console()
+
+DbOption = typer.Option(None, "--db", help="数据库文件路径（默认 ~/.bookmark-manager/bookmarks.db）")
+
+
+def _services(db: str | None):
+    conn = connect(resolve_db_path(db))
+    return (
+        conn,
+        BookmarkService(conn),
+        TagService(conn),
+        SearchService(conn),
+        ExportService(conn),
+    )
+
+
+def _parse_tags(raw: str | None) -> list[str]:
+    if not raw:
+        return []
+    return [t for t in (x.strip() for x in raw.split(",")) if t]
+
+
+def _render_table(bookmarks, show_content: bool = False) -> None:
+    table = Table(show_lines=False)
+    table.add_column("ID", style="cyan", no_wrap=True)
+    table.add_column("标题", overflow="fold")
+    table.add_column("URL", style="blue", overflow="fold")
+    table.add_column("标签", style="green")
+    table.add_column("状态")
+    table.add_column("添加时间", no_wrap=True)
+    status_style = {"ok": "[green]ok[/]", "failed": "[red]failed[/]", "pending": "[yellow]pending[/]"}
+    for bm in bookmarks:
+        table.add_row(
+            str(bm.id),
+            bm.title,
+            bm.url,
+            ", ".join(bm.tags),
+            status_style.get(bm.fetch_status, bm.fetch_status),
+            bm.created_at[:10],
+        )
+    console.print(table)
+    console.print(f"共 {len(bookmarks)} 条")
+
+
+# ---------------- add ----------------
+
+@app.command()
+def add(
+    url: str = typer.Argument(..., help="要收藏的 URL"),
+    tags: Optional[str] = typer.Option(None, "-t", "--tags", help="逗号分隔的标签，如 \"python,async\""),
+    note: Optional[str] = typer.Option(None, "-n", "--note", help="备注"),
+    no_fetch: bool = typer.Option(False, "--no-fetch", help="跳过抓取，仅保存 URL"),
+    no_content: bool = typer.Option(False, "--no-content", help="只抓标题/描述，不存正文"),
+    timeout: float = typer.Option(10.0, "--timeout", help="抓取超时秒数"),
+    db: Optional[str] = DbOption,
+):
+    """添加书签并自动抓取标题和描述。"""
+    _, bm_svc, _, _, _ = _services(db)
+    try:
+        with console.status(f"抓取 {url} ...", spinner="dots") if not no_fetch else _null_ctx():
+            bm, fetched = bm_svc.add(
+                url,
+                tags=_parse_tags(tags),
+                note=note or "",
+                fetch_metadata=not no_fetch,
+                with_content=not no_content,
+                timeout=timeout,
+            )
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(code=1)
+
+    if no_fetch:
+        console.print(f"[yellow]已保存（未抓取）[/] #{bm.id} {bm.url}")
+    elif fetched:
+        console.print(f"[green]✓[/] #{bm.id} {bm.title}")
+        if bm.description:
+            console.print(f"  {bm.description[:100]}")
+    else:
+        console.print(f"[yellow]⚠ 抓取失败，已保存 URL，可稍后 bm refetch {bm.id}[/]")
+    if bm.tags:
+        console.print(f"  标签：{', '.join(bm.tags)}")
+
+
+# ---------------- list / search / show ----------------
+
+@app.command("list")
+def list_cmd(
+    tag: Optional[str] = typer.Option(None, "-t", "--tag", help="按标签筛选"),
+    sort: str = typer.Option("time", "--sort", help="排序：time | title"),
+    limit: int = typer.Option(50, "--limit", help="最多显示条数"),
+    db: Optional[str] = DbOption,
+):
+    """列出书签。"""
+    _, bm_svc, _, _, _ = _services(db)
+    _render_table(bm_svc.list(tag=tag, sort=sort, limit=limit))
+
+
+@app.command()
+def search(
+    keyword: str = typer.Argument(..., help="搜索关键词"),
+    tag: Optional[str] = typer.Option(None, "-t", "--tag", help="限定标签"),
+    limit: int = typer.Option(20, "--limit"),
+    db: Optional[str] = DbOption,
+):
+    """全文搜索标题、描述、正文内容。"""
+    _, _, _, search_svc, _ = _services(db)
+    results = search_svc.search(keyword, tag=tag, limit=limit)
+    if not results:
+        console.print("[yellow]没有匹配的书签[/]")
+        return
+    _render_table(results)
+
+
+@app.command()
+def show(bookmark_id: int = typer.Argument(...), db: Optional[str] = DbOption):
+    """查看书签详情。"""
+    _, bm_svc, _, _, _ = _services(db)
+    bm = bm_svc.get(bookmark_id)
+    if bm is None:
+        console.print(f"[red]书签 #{bookmark_id} 不存在[/]")
+        raise typer.Exit(code=1)
+    console.print(f"[bold cyan]#{bm.id}[/] [bold]{bm.title}[/]")
+    console.print(f"[blue]{bm.url}[/]")
+    if bm.description:
+        console.print(f"\n{bm.description}")
+    console.print(f"\n标签：{', '.join(bm.tags) or '-'}  状态：{bm.fetch_status}")
+    console.print(f"添加：{bm.created_at}  更新：{bm.updated_at}")
+    if bm.note:
+        console.print(f"备注：{bm.note}")
+    if bm.content:
+        console.print(f"\n[dim]正文摘要（前 200 字）：{bm.content[:200]}…[/]")
+
+
+# ---------------- edit / delete / refetch / open ----------------
+
+@app.command()
+def edit(
+    bookmark_id: int = typer.Argument(...),
+    title: Optional[str] = typer.Option(None, "--title"),
+    description: Optional[str] = typer.Option(None, "--desc"),
+    note: Optional[str] = typer.Option(None, "-n", "--note"),
+    tags: Optional[str] = typer.Option(None, "-t", "--tags", help="整体替换标签集"),
+    db: Optional[str] = DbOption,
+):
+    """编辑书签的标题/描述/备注/标签。"""
+    _, bm_svc, _, _, _ = _services(db)
+    bm = bm_svc.update(
+        bookmark_id,
+        title=title,
+        description=description,
+        note=note,
+        tags=_parse_tags(tags) if tags is not None else None,
+    )
+    if bm is None:
+        console.print(f"[red]书签 #{bookmark_id} 不存在[/]")
+        raise typer.Exit(code=1)
+    console.print(f"[green]✓ 已更新[/] #{bm.id} {bm.title}")
+
+
+@app.command()
+def delete(
+    bookmark_id: int = typer.Argument(...),
+    yes: bool = typer.Option(False, "-y", "--yes", help="跳过确认"),
+    db: Optional[str] = DbOption,
+):
+    """删除书签（需确认）。"""
+    _, bm_svc, _, _, _ = _services(db)
+    bm = bm_svc.get(bookmark_id)
+    if bm is None:
+        console.print(f"[red]书签 #{bookmark_id} 不存在[/]")
+        raise typer.Exit(code=1)
+    if not yes:
+        typer.confirm(f"确认删除 #{bm.id} {bm.title}？", abort=True)
+    bm_svc.delete(bookmark_id)
+    console.print(f"[green]✓ 已删除[/] #{bookmark_id}")
+
+
+@app.command()
+def refetch(bookmark_id: int = typer.Argument(...), db: Optional[str] = DbOption):
+    """重新抓取书签元数据（失败重试）。"""
+    _, bm_svc, _, _, _ = _services(db)
+    with console.status("重新抓取中...", spinner="dots"):
+        bm = bm_svc.refetch(bookmark_id)
+    if bm is None:
+        console.print(f"[red]书签 #{bookmark_id} 不存在[/]")
+        raise typer.Exit(code=1)
+    if bm.fetch_status == "ok":
+        console.print(f"[green]✓ 抓取成功[/] #{bm.id} {bm.title}")
+    else:
+        console.print(f"[red]✗ 抓取仍然失败[/] #{bm.id} {bm.url}")
+
+
+@app.command("open")
+def open_cmd(bookmark_id: int = typer.Argument(...), db: Optional[str] = DbOption):
+    """在默认浏览器中打开书签。"""
+    _, bm_svc, _, _, _ = _services(db)
+    bm = bm_svc.get(bookmark_id)
+    if bm is None:
+        console.print(f"[red]书签 #{bookmark_id} 不存在[/]")
+        raise typer.Exit(code=1)
+    webbrowser.open(bm.url)
+    console.print(f"[green]已在浏览器打开[/] {bm.url}")
+
+
+# ---------------- tag 子命令 ----------------
+
+@tag_app.command("list")
+def tag_list(db: Optional[str] = DbOption):
+    """列出所有标签及书签数。"""
+    _, _, tag_svc, _, _ = _services(db)
+    rows = tag_svc.list_all()
+    if not rows:
+        console.print("[yellow]还没有标签[/]")
+        return
+    table = Table()
+    table.add_column("标签", style="green")
+    table.add_column("书签数", justify="right")
+    for name, cnt in rows:
+        table.add_row(name, str(cnt))
+    console.print(table)
+
+
+@tag_app.command("rename")
+def tag_rename(
+    old: str = typer.Argument(...),
+    new: str = typer.Argument(...),
+    db: Optional[str] = DbOption,
+):
+    """重命名标签（新名已存在时合并）。"""
+    _, _, tag_svc, _, _ = _services(db)
+    if tag_svc.rename(old, new):
+        console.print(f"[green]✓ {old} → {new}[/]")
+    else:
+        console.print(f"[red]标签 {old} 不存在[/]")
+        raise typer.Exit(code=1)
+
+
+# ---------------- export / import ----------------
+
+@app.command()
+def export(
+    file: Path = typer.Argument(Path("bookmarks.md"), help="输出的 Markdown 文件"),
+    tag: Optional[str] = typer.Option(None, "-t", "--tag", help="只导出指定标签"),
+    db: Optional[str] = DbOption,
+):
+    """导出书签为 Markdown（按标签分组）。"""
+    _, _, _, _, export_svc = _services(db)
+    count = export_svc.export_file(file, tag=tag)
+    console.print(f"[green]✓ 已导出 {count} 条书签[/] → {file}")
+
+
+@app.command("import")
+def import_cmd(
+    file: Path = typer.Argument(..., help="浏览器导出的书签 HTML 文件"),
+    no_fetch: bool = typer.Option(False, "--no-fetch", help="跳过抓取，仅导入 URL"),
+    workers: int = typer.Option(8, "--workers", help="抓取并发线程数"),
+    timeout: float = typer.Option(10.0, "--timeout", help="单个 URL 抓取超时秒数"),
+    db: Optional[str] = DbOption,
+):
+    """从浏览器书签 HTML 文件批量导入（自动去重）。"""
+    _, bm_svc, _, _, export_svc = _services(db)
+    entries = export_svc.parse_browser_html(file)
+    if not entries:
+        console.print("[yellow]文件中没有找到书签[/]")
+        raise typer.Exit(code=1)
+
+    if no_fetch:
+        # 不抓取时走单事务批量插入（比逐条提交快数十倍）
+        payload = [
+            {"url": url, "tags": folder_tags, "note": "", "title": title}
+            for url, title, folder_tags in entries
+        ]
+        with console.status(f"批量导入 {len(payload)} 条书签...", spinner="dots"):
+            added, skipped = bm_svc.bulk_add(payload, fetch_metadata=False)
+        console.print(f"[green]✓ 导入完成：新增 {added} 条，去重跳过 {skipped} 条[/]")
+        return
+
+    # 抓取模式：线程池并发抓取 + 单事务入库
+    payload = [
+        {"url": url, "tags": folder_tags, "note": "", "title": title}
+        for url, title, folder_tags in entries
+    ]
+    with console.status(f"并发抓取 {len(payload)} 条书签...", spinner="dots") as status:
+        def _progress(done: int, total: int) -> None:
+            status.update(f"抓取中… {done}/{total}")
+
+        added, skipped, fetched_ok = bm_svc.bulk_import(
+            payload, max_workers=workers, timeout=timeout, on_progress=_progress
+        )
+    console.print(
+        f"[green]✓ 导入完成：新增 {added} 条，去重跳过 {skipped} 条，"
+        f"抓取成功 {fetched_ok} 条（失败 {added - fetched_ok} 条可 bm refetch 重试）[/]"
+    )
+
+
+# ---------------- 工具 ----------------
+
+class _null_ctx:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+if __name__ == "__main__":
+    app()

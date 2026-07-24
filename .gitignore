@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+
+# 书签数据库与本地导出
+*.db
+*-export.md
+!examples/*-export.md
+
+# 编辑器
+.vscode/
+.idea/
