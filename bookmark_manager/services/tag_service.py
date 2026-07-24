@@ -74,3 +74,36 @@ class TagService:
             self.conn.execute("UPDATE tags SET name = ? WHERE id = ?", (new, old_row["id"]))
         self.conn.commit()
         return True
+
+    def split_tag(self, name: str) -> tuple[int, list[str]] | None:
+        """把含 "/" 的组合标签拆分为多个独立标签。
+
+        对所有带该标签的书签：添加各组成部分标签，然后删除组合标签
+        （tags 行删除后 bookmark_tags 关联由外键级联清除）。
+        返回 (受影响书签数, 拆分出的标签列表)；
+        标签不存在或不含 "/" 时返回 None。
+        """
+        name = normalize_tag(name)
+        parts = [p.strip() for p in name.split("/") if p.strip()]
+        if len(parts) < 2:
+            return None
+        row = self.conn.execute("SELECT id FROM tags WHERE name = ?", (name,)).fetchone()
+        if row is None:
+            return None
+        tag_id = row["id"]
+        bookmark_ids = [
+            r["bookmark_id"]
+            for r in self.conn.execute(
+                "SELECT bookmark_id FROM bookmark_tags WHERE tag_id = ?", (tag_id,)
+            ).fetchall()
+        ]
+        for bm_id in bookmark_ids:
+            for part in parts:
+                part_id = self._ensure(part)
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO bookmark_tags (bookmark_id, tag_id) VALUES (?, ?)",
+                    (bm_id, part_id),
+                )
+        self.conn.execute("DELETE FROM tags WHERE id = ?", (tag_id,))
+        self.conn.commit()
+        return len(bookmark_ids), parts
