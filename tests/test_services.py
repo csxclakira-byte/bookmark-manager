@@ -302,3 +302,42 @@ def test_tag_split(services):
     assert tag_svc.split_tag("python/异步") is None
     # 不含 / 的标签不可拆
     assert tag_svc.split_tag("python") is None
+
+
+# ---- 批量重试失败抓取（v1.1 R6） ----
+
+def test_refetch_all_failed(services, monkeypatch):
+    bm_svc, *_ = services
+    from bookmark_manager import fetcher as fetcher_mod
+
+    # 造 3 条 failed + 1 条 ok
+    for i, status in enumerate(["failed", "failed", "failed", "ok"]):
+        bm, _ = bm_svc.add(f"https://example.com/p{i}", fetch_metadata=False)
+        bm_svc.conn.execute(
+            "UPDATE bookmarks SET fetch_status = ? WHERE id = ?", (status, bm.id)
+        )
+    bm_svc.conn.commit()
+
+    def fake_fetch(url, timeout=10.0, with_content=True):
+        if "p2" in url:
+            return fetcher_mod.FetchResult(ok=False, error="still bad")
+        return fetcher_mod.FetchResult(ok=True, title=f"恢复 {url}", description="d", content="c")
+
+    monkeypatch.setattr("bookmark_manager.services.bookmark_service.fetcher.fetch", fake_fetch)
+
+    progress = []
+    total, ok = bm_svc.refetch_all_failed(
+        max_workers=3, on_progress=lambda d, t: progress.append((d, t))
+    )
+    assert total == 3  # 只重试 failed 的，ok 的不动
+    assert ok == 2
+    assert progress[-1] == (3, 3)
+
+    assert bm_svc.get_by_url("https://example.com/p0").fetch_status == "ok"
+    assert bm_svc.get_by_url("https://example.com/p0").title == "恢复 https://example.com/p0"
+    assert bm_svc.get_by_url("https://example.com/p2").fetch_status == "failed"
+
+    # 没有失败书签时
+    bm_svc.conn.execute("UPDATE bookmarks SET fetch_status = 'ok'")
+    bm_svc.conn.commit()
+    assert bm_svc.refetch_all_failed() == (0, 0)

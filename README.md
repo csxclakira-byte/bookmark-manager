@@ -22,6 +22,7 @@ bm search "异步编程"
 bm show 1
 bm edit 1 -t "python,tutorial"
 bm refetch 1          # 抓取失败时重试
+bm refetch --all-failed   # 批量重试所有失败的书签
 bm export bookmarks.md
 bm export -t python python-bookmarks.md
 bm import chrome-bookmarks.html                    # 并发抓取元数据导入
