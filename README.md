@@ -20,6 +20,8 @@ bm list
 bm list -t python --sort title
 bm list --since 2026-07-01          # 按添加时间筛选（search/export 同样支持）
 bm stats                            # 统计面板：总数、Top 标签、30 天趋势
+bm list -i                          # 交互式选择书签（fzf/questionary/编号自动降级）
+bm search "异步" -i                  # 搜索结果交互选择 → 操作菜单
 bm search "异步编程"
 bm show 1
 bm edit 1 -t "python,tutorial"

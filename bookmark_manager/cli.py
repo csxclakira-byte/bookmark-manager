@@ -15,6 +15,7 @@ from rich.table import Table
 
 from .config import resolve_db_path
 from .db import connect
+from . import interactive
 from .services import (
     BookmarkService,
     ExportService,
@@ -47,6 +48,53 @@ def _parse_tags(raw: str | None) -> list[str]:
     if not raw:
         return []
     return [t for t in (x.strip() for x in raw.split(",")) if t]
+
+
+def _interactive_flow(bookmarks, bm_svc: BookmarkService) -> None:
+    """-i 交互模式：选择书签 → 操作菜单 → 执行。
+
+    非 TTY 环境（管道/脚本）降级为普通表格输出，保证可脚本化。
+    """
+    if not interactive.stdin_is_tty():
+        console.print("[yellow]非交互终端，忽略 -i 选项[/]")
+        _render_table(bookmarks)
+        return
+    if not bookmarks:
+        console.print("[yellow]没有可选择的书签[/]")
+        return
+
+    bm = interactive.pick_bookmark(bookmarks)
+    if bm is None:
+        console.print("[dim]已取消[/]")
+        return
+
+    action = interactive.pick_action()
+    if action == "show":
+        console.print(f"[bold cyan]#{bm.id}[/] [bold]{bm.title}[/]\n[blue]{bm.url}[/]")
+        if bm.description:
+            console.print(bm.description)
+        console.print(f"标签：{', '.join(bm.tags) or '-'}  状态：{bm.fetch_status}  添加：{bm.created_at}")
+    elif action == "open":
+        import webbrowser as _wb
+
+        _wb.open(bm.url)
+        console.print(f"[green]已在浏览器打开[/] {bm.url}")
+    elif action == "edit_tags":
+        if interactive.HAS_QUESTIONARY:
+            raw = interactive.questionary.text(
+                "新标签（逗号分隔，整体替换）", default=", ".join(bm.tags)
+            ).ask()
+        else:
+            raw = input(f"新标签（逗号分隔，当前：{', '.join(bm.tags)}）：")
+        if raw is not None:
+            updated = bm_svc.update(bm.id, tags=_parse_tags(raw))
+            console.print(f"[green]✓ 已更新标签[/] → {', '.join(updated.tags) or '-'}")
+    elif action == "delete":
+        if typer.confirm(f"确认删除 #{bm.id} {bm.title}？"):
+            bm_svc.delete(bm.id)
+            console.print(f"[green]✓ 已删除[/] #{bm.id}")
+    else:
+        console.print("[dim]已取消[/]")
 
 
 def _render_table(bookmarks, show_content: bool = False) -> None:
@@ -120,6 +168,7 @@ def list_cmd(
     limit: int = typer.Option(50, "--limit", help="最多显示条数"),
     since: Optional[str] = typer.Option(None, "--since", help="起始日期，如 2026-07-01"),
     before: Optional[str] = typer.Option(None, "--before", help="截止日期，如 2026-07-24"),
+    interactive_mode: bool = typer.Option(False, "-i", "--interactive", help="交互式选择与操作"),
     db: Optional[str] = DbOption,
 ):
     """列出书签。"""
@@ -129,7 +178,10 @@ def list_cmd(
     except ValueError as exc:
         console.print(f"[red]{exc}[/]")
         raise typer.Exit(code=1)
-    _render_table(bms)
+    if interactive_mode:
+        _interactive_flow(bms, bm_svc)
+    else:
+        _render_table(bms)
 
 
 @app.command()
@@ -139,10 +191,11 @@ def search(
     limit: int = typer.Option(20, "--limit"),
     since: Optional[str] = typer.Option(None, "--since", help="起始日期，如 2026-07-01"),
     before: Optional[str] = typer.Option(None, "--before", help="截止日期，如 2026-07-24"),
+    interactive_mode: bool = typer.Option(False, "-i", "--interactive", help="交互式选择与操作"),
     db: Optional[str] = DbOption,
 ):
     """全文搜索标题、描述、正文内容。"""
-    _, _, _, search_svc, _ = _services(db)
+    _, bm_svc, _, search_svc, _ = _services(db)
     try:
         results = search_svc.search(keyword, tag=tag, limit=limit, since=since, before=before)
     except ValueError as exc:
@@ -151,7 +204,10 @@ def search(
     if not results:
         console.print("[yellow]没有匹配的书签[/]")
         return
-    _render_table(results)
+    if interactive_mode:
+        _interactive_flow(results, bm_svc)
+    else:
+        _render_table(results)
 
 
 @app.command()

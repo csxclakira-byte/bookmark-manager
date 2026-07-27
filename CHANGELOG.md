@@ -2,6 +2,12 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]（v1.2 开发中）
+
+### 新增
+
+- **交互式选择与操作**（R5）：`bm list -i` / `bm search -i` 选中书签后进入操作菜单（查看详情 / 浏览器打开 / 编辑标签 / 删除）；三级降级——fzf（检测到则用，带模糊搜索）→ questionary 箭头选择（可选依赖 `pip install bookmark-manager[interactive]`）→ 编号输入（零依赖兜底）；非 TTY 环境自动降级为表格输出，不影响脚本化
+
 ## [1.1.0] - 2026-07-24
 
 ### 新增

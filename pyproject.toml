@@ -17,6 +17,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=7"]
+interactive = ["questionary>=2"]
 
 [project.scripts]
 bm = "bookmark_manager.cli:app"
